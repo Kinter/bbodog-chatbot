@@ -1,0 +1,37 @@
+# 환경변수 (API 키 등 시크릿 포함)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 가상환경
+venv/
+.venv/
+env/
+ENV/
+
+# IDE / 에디터
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# 로그 / 임시 파일
+*.log
+*.tmp
+*.bak
+
+# 다운로드 캐시 이미지 (필요 시 유지하려면 이 줄 삭제)
+images/
