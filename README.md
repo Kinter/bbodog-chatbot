@@ -28,11 +28,17 @@
    - Credentials → Create credentials → API key
    - (권장) 키 제한: HTTP referrers 또는 IP 제한, Drive API만 허용
 
-3. **ngrok 실행**
-   ```
-   ngrok http 5000
-   ```
-   - 발급된 https URL을 `.env`의 `PUBLIC_BASE_URL`에 넣는다.
+3. **ngrok static domain 발급 & 실행**
+   - ngrok 대시보드 → Domains → 무료 static domain 1개 발급
+     (예: `fancy-tasting-upheld.ngrok-free.dev`)
+   - 실행 (Flask 가 5000 포트에서 떠있는 상태에서):
+     ```
+     ngrok http --url=fancy-tasting-upheld.ngrok-free.dev 5000
+     ```
+   - 같은 도메인을 `.env`의 `PUBLIC_BASE_URL`과 카카오 오픈빌더 스킬 URL에 모두 사용.
+   - static domain을 쓰면 ngrok을 재시작해도 URL이 바뀌지 않아 매번 수정할 필요가 없다.
+   - (대안) 임시 URL이라도 무방하면 `ngrok http 5000` 만 실행 — 재시작 시마다 URL이 바뀌므로
+     `.env` 와 카카오 스킬 URL 양쪽을 매번 갱신해야 한다.
 
 ## 실행
 
@@ -49,29 +55,6 @@ python app.py
 2. URL: `https://{ngrok-url}/kakao`
 3. 메서드: POST
 4. 시나리오에서 발화(예: "강아지", "뽀독")에 이 스킬을 연결
+5. **봇 배포** 단계까지 완료해야 카카오톡 채널에서 작동
 
-## 동작 확인
-
-```bash
-# 헬스체크
-curl https://{ngrok-url}/health
-
-# 카카오 페이로드 모사 (응답에 imageUrl이 들어오면 성공)
-curl -X POST https://{ngrok-url}/kakao \
-     -H "Content-Type: application/json" \
-     -d '{}'
-```
-
-## 환경변수
-
-| 이름 | 설명 |
-|---|---|
-| `GOOGLE_API_KEY` | 구글 Drive API Key |
-| `DRIVE_FOLDER_ID` | 강아지 사진이 들어있는 공개 폴더 ID |
-| `PUBLIC_BASE_URL` | 외부에서 접근하는 베이스 URL (예: ngrok 주소) |
-| `PORT` | Flask 서버 포트 (기본 5000) |
-
-## 참고
-
-- 응답 포맷: Kakao i 오픈빌더 SimpleImage 스펙 (출처: Kakao i 오픈빌더 공식 문서, 2024)
-- API: Google Drive API v3 `files.list` / `files.get?alt=media` (출처: Google Drive API 문서, 2024)
+> 카카오 simpleImage 는 imageUrl 이 `.jpg/.png/.gif/.jpeg` 등 이미지 확장자�

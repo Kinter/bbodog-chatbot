@@ -1,17 +1,33 @@
 """구글 드라이브 공개 폴더에서 이미지 목록을 조회하고 랜덤으로 한 장을 골라온다.
 
 API Key 방식 사용 — 폴더가 "링크가 있는 모든 사용자에게 공개" 상태여야 동작한다.
+
+NOTE: 이 모듈은 의도적으로 `requests` 대신 `urllib3` 를 직접 사용한다.
+이 환경(Windows Store Python 3.13 + requests 2.x)에서 requests 경로가
+googleapis.com 으로의 TLS 핸드셰이크에서 SSLEOFError 를 일관되게 일으키는
+이슈가 확인됐고, 동일 PC·동일 네트워크에서 urllib3 직접 호출은 정상 동작한다.
 """
 from __future__ import annotations
 
+import json
 import os
 import random
 import time
 from typing import Optional
 
-import requests
+import urllib3
 
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
+
+# 모듈 전역 PoolManager — 커넥션 재사용으로 콜드 지연 감소.
+# maxsize: 호스트당 풀 크기. 기본 1이면 동시 요청 시 잉여 커넥션이 즉시 폐기돼
+#   "Connection pool is full, discarding connection" 경고가 뜬다.
+# block=False: 풀이 가득 차도 새 커넥션을 만들되 재사용 못 하고 폐기. 안전한 디폴트.
+_http = urllib3.PoolManager(
+    timeout=urllib3.Timeout(connect=5.0, read=15.0),
+    maxsize=10,
+    block=False,
+)
 
 # 메타데이터 캐시 (파일 목록은 자주 안 바뀌므로 짧게 캐싱)
 _CACHE: dict = {"files": None, "ts": 0.0}
@@ -32,6 +48,12 @@ def _folder_id() -> str:
     return fid
 
 
+def _raise_for_status(resp: "urllib3.BaseHTTPResponse", url: str) -> None:
+    if resp.status >= 400:
+        body_preview = resp.data[:300].decode("utf-8", errors="replace") if resp.data else ""
+        raise RuntimeError(f"Drive API {resp.status} for {url}: {body_preview}")
+
+
 def list_image_files(force_refresh: bool = False) -> list[dict]:
     """폴더 내 이미지 파일 목록을 반환한다. (id, name, mimeType)"""
     now = time.time()
@@ -50,19 +72,21 @@ def list_image_files(force_refresh: bool = False) -> list[dict]:
         "and trashed = false"
     )
 
+    url = f"{DRIVE_API_BASE}/files"
     while True:
-        params = {
+        fields = {
             "q": q,
             "key": _api_key(),
             "fields": "nextPageToken, files(id, name, mimeType)",
-            "pageSize": 1000,
+            "pageSize": "1000",
         }
         if page_token:
-            params["pageToken"] = page_token
+            fields["pageToken"] = page_token
 
-        resp = requests.get(f"{DRIVE_API_BASE}/files", params=params, timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
+        # GET 요청 — fields 가 쿼리스트링으로 인코딩된다.
+        resp = _http.request("GET", url, fields=fields)
+        _raise_for_status(resp, url)
+        data = json.loads(resp.data.decode("utf-8"))
         files.extend(data.get("files", []))
 
         page_token = data.get("nextPageToken")
@@ -84,9 +108,24 @@ def pick_random_image() -> Optional[dict]:
 
 def download_image(file_id: str) -> tuple[bytes, str]:
     """파일 바이트와 mimeType을 반환. (alt=media 다운로드)"""
-    params = {"alt": "media", "key": _api_key()}
     url = f"{DRIVE_API_BASE}/files/{file_id}"
-    resp = requests.get(url, params=params, timeout=15, stream=True)
-    resp.raise_for_status()
+    resp = _http.request("GET", url, fields={"alt": "media", "key": _api_key()})
+    _raise_for_status(resp, url)
     mime = resp.headers.get("Content-Type", "image/jpeg")
-    return resp.content, mime
+    return resp.data, mime
+
+
+def stream_image(file_id: str, chunk_size: int = 8192):
+    """드라이브 이미지를 청크 단위로 흘려보낸다. (제너레이터, mimeType) 반환."""
+    url = f"{DRIVE_API_BASE}/files/{file_id}"
+    resp = _http.request(
+        "GET",
+        url,
+        fields={"alt": "media", "key": _api_key()},
+        preload_content=False,
+    )
+    # 스트리밍이라 status만 빠르게 검사 (4xx/5xx면 즉시 해제)
+    if resp.status >= 400:
+        body_preview = resp.read(300).decode("utf-8", errors="replace")
+        resp.release_conn()
+        raise Runtime

@@ -9,25 +9,65 @@ from __future__ import annotations
 
 import os
 import logging
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from flask import Flask, Response, abort, jsonify, request
 
 import drive_client
 
-load_dotenv()
+load_dotenv(override=True)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("bbodog")
 
+
+def _validate_public_base_url() -> str:
+    """시작 시 PUBLIC_BASE_URL 형식·도메인을 점검해 .env 갱신 누락을 조기 감지.
+
+    카카오 응답에는 이 URL이 그대로 박혀나가므로, ngrok 도메인이 바뀐 채
+    .env 가 옛 값이면 챗봇이 무반응처럼 보인다(과거 실제 사례).
+    """
+    raw = os.environ.get("PUBLIC_BASE_URL", "").strip()
+    if not raw:
+        raise RuntimeError("PUBLIC_BASE_URL 환경변수가 비어 있습니다. .env 확인 필요.")
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise RuntimeError(
+            f"PUBLIC_BASE_URL 형식 오류: {raw!r} (예: https://xxx.ngrok-free.dev)"
+        )
+    if raw.endswith("/"):
+        log.warning("PUBLIC_BASE_URL 끝에 '/' 가 있음 — 자동 strip 되지만 .env 정리 권장: %s", raw)
+    normalized = raw.rstrip("/")
+    log.info("PUBLIC_BASE_URL = %s", normalized)
+    return normalized
+
+
+# 시작 시 1회 검증. 잘못된 값이면 즉시 부팅 실패 → 운영 중 침묵 실패 방지.
+_PUBLIC_BASE_URL = _validate_public_base_url()
+
+
 app = Flask(__name__)
 
 
+@app.after_request
+def _add_common_headers(resp: Response) -> Response:
+    """ngrok 무료 플랜 브라우저 경고 페이지가 카카오에 가지 않도록 헤더 부착."""
+    resp.headers["ngrok-skip-browser-warning"] = "true"
+    return resp
+
+
+# 서버 시작 시 드라이브 파일 목록을 미리 캐싱해 콜드 응답 지연을 줄인다.
+try:
+    _warm = drive_client.list_image_files()
+    log.info("드라이브 캐시 워밍업 완료 — 이미지 %d장", len(_warm))
+except Exception as _e:
+    log.warning("드라이브 캐시 워밍업 실패 (첫 요청에서 재시도): %s", _e)
+
+
 def _public_base_url() -> str:
-    base = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
-    if not base:
-        raise RuntimeError("PUBLIC_BASE_URL 환경변수가 비어 있습니다.")
-    return base
+    # 시작 시 검증된 값을 그대로 반환. 런타임 환경변수 변경에는 반응하지 않음(의도).
+    return _PUBLIC_BASE_URL
 
 
 def _simple_text(text: str) -> dict:
@@ -67,20 +107,30 @@ def kakao_skill():
         return jsonify(_simple_text("폴더에 사진이 없어요!")), 200
 
     file_id = picked["id"]
-    image_url = f"{_public_base_url()}/image/{file_id}"
+    # 카카오는 URL이 이미지 확장자로 끝나야 simpleImage를 안정적으로 렌더한다.
+    name = picked.get("name", "")
+    ext = os.path.splitext(name)[1].lower() or ".jpg"
+    if ext not in {".jpg", ".jpeg", ".png", ".gif"}:
+        ext = ".jpg"
+    image_url = f"{_public_base_url()}/image/{file_id}{ext}"
     log.info("선택된 이미지: %s (%s)", picked.get("name"), file_id)
     return jsonify(_simple_image(image_url, alt=picked.get("name", "강아지"))), 200
 
 
-@app.get("/image/<file_id>")
+@app.get("/image/<path:file_id>")
 def image_proxy(file_id: str):
-    """드라이브 이미지를 그대로 스트리밍 — 카카오 서버가 직접 받게 한다."""
+    """드라이브 이미지를 청크 스트리밍 — 카카오 서버가 직접 받게 한다.
+
+    카카오 simpleImage 요구사항 때문에 URL이 `.jpg` 등으로 끝날 수 있어,
+    들어온 file_id에서 확장자를 떼어낸 뒤 실제 드라이브 ID로 사용한다.
+    """
+    file_id = os.path.splitext(file_id)[0]
     try:
-        content, mime = drive_client.download_image(file_id)
+        stream, mime = drive_client.stream_image(file_id)
     except Exception as e:
         log.exception("이미지 다운로드 실패: %s", file_id)
         abort(404, description=str(e))
-    return Response(content, mimetype=mime)
+    return Response(stream, mimetype=mime)
 
 
 if __name__ == "__main__":
