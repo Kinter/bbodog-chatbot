@@ -1,0 +1,39 @@
+# gcloud 소스 업로드 시 제외할 파일/폴더.
+# .gitignore 와 별개로 동작하므로 명시 필요.
+
+# Git
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+
+# 가상환경 (Cloud Run 빌드에서 다시 깔림)
+.venv/
+venv/
+env/
+ENV/
+
+# 로컬 환경설정 (시크릿 — Cloud Run 환경변수로 따로 주입)
+.env
+.env.*
+!.env.example
+
+# 로컬 이미지 캐시 (배포 불필요)
+images/
+
+# 진단/테스트 스크립트 (런타임 불필요)
+diag_tls.py
+smoke_test.py
+
+# IDE / 로그
+.vscode/
+.idea/
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
