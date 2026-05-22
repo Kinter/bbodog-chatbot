@@ -106,6 +106,46 @@ def pick_random_image() -> Optional[dict]:
     return random.choice(files)
 
 
+def filter_by_prefix(prefix: Optional[str]) -> list[dict]:
+    """파일명이 prefix 로 시작하는 파일만 반환 (대소문자 무시).
+
+    prefix 가 None / 빈 문자열이면 전체 파일 반환.
+    """
+    files = list_image_files()
+    if not prefix:
+        return files
+    p = prefix.lower()
+    return [f for f in files if f.get("name", "").lower().startswith(p)]
+
+
+def pick_random_image_by_prefix(prefix: Optional[str]) -> Optional[dict]:
+    """파일명 prefix 매칭되는 파일 중 랜덤 1장. 매칭 0건이면 None."""
+    candidates = filter_by_prefix(prefix)
+    if not candidates:
+        return None
+    return random.choice(candidates)
+
+
+def pick_random_images(n: int, exclude_ids: Optional[set[str]] = None) -> list[dict]:
+    """중복 없이 랜덤 이미지 N장을 반환.
+
+    - 폴더에 N장보다 적으면 가능한 만큼만 반환한다.
+    - exclude_ids에 포함된 id는 후보에서 제외 (직전 응답 중복 방지에 사용).
+    - 폴더가 비었거나 후보가 0개면 빈 리스트.
+    """
+    if n <= 0:
+        return []
+    files = list_image_files()
+    if not files:
+        return []
+    candidates = [f for f in files if not exclude_ids or f["id"] not in exclude_ids]
+    # 후보가 부족하면 제외 규칙을 풀어 가능한 만큼 채워준다.
+    if len(candidates) < n:
+        candidates = files
+    k = min(n, len(candidates))
+    return random.sample(candidates, k)
+
+
 def download_image(file_id: str) -> tuple[bytes, str]:
     """파일 바이트와 mimeType을 반환. (alt=media 다운로드)"""
     url = f"{DRIVE_API_BASE}/files/{file_id}"
@@ -128,4 +168,15 @@ def stream_image(file_id: str, chunk_size: int = 8192):
     if resp.status >= 400:
         body_preview = resp.read(300).decode("utf-8", errors="replace")
         resp.release_conn()
-        raise Runtime
+        raise RuntimeError(f"Drive API {resp.status} for {url}: {body_preview}")
+    mime = resp.headers.get("Content-Type", "image/jpeg")
+
+    def _gen():
+        try:
+            for chunk in resp.stream(chunk_size):
+                if chunk:
+                    yield chunk
+        finally:
+            resp.release_conn()
+
+    return _gen(), mime
